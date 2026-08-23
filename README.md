@@ -58,20 +58,20 @@ skills/kanban-code-orchestrator/
 从 GitHub 安装：
 
 ```bash
-hermes skills install <owner>/<repo>/skills/kanban-code-orchestrator
+hermes skills install lichenrobo/kanban-code-orchestrator/skills/kanban-code-orchestrator
 ```
 
 或在 Hermes chat 中安装：
 
 ```text
-/skills install <owner>/<repo>/skills/kanban-code-orchestrator
+/skills install lichenrobo/kanban-code-orchestrator/skills/kanban-code-orchestrator
 ```
 
 作为 Skill Tap：
 
 ```bash
-hermes skills tap add <owner>/<repo>
-hermes skills install <owner>/<repo>/kanban-code-orchestrator
+hermes skills tap add lichenrobo/kanban-code-orchestrator
+hermes skills install lichenrobo/kanban-code-orchestrator/kanban-code-orchestrator
 ```
 
 本地安装时复制完整目录：
