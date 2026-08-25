@@ -1,39 +1,201 @@
-# kanban-code-orchestrator
+# Kanban Code Orchestrator for Hermes Agent
+
+English | [中文版](./README.zh-CN.md)
+
+**A Hermes Agent skill for orchestrating a reliable multi-agent software development workflow with Kanban: Coder → Tester → Reviewer.**
+
+Kanban Code Orchestrator turns a persistent Hermes chat into the owner of an event-driven AI coding workflow. It coordinates three specialized worker profiles, validates structured results, routes failed QA or rejected reviews back to the coder, and only finishes after independent testing and code review succeed.
+
+[Installation](#installation) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Workflow rules](#workflow-rules) · [Documentation](#documentation)
 
 > [!IMPORTANT]
-> 必须在 Hermes 的**交互式 TUI session** 或由正在运行的 **Gateway 承载的 chat session** 中调用本 Skill。当前 chat session 本身就是 workflow Orchestrator，并负责创建 Task、接收通知、读取结果和推进流程。不要从 `chat -q`、cron、脚本、一次性 CLI 或 Dispatcher worker 中启动。
+> Run this skill only from an interactive Hermes TUI session or a chat session hosted by a running Gateway. The active chat is the workflow orchestrator and must remain able to receive terminal-event notifications. Do not start it from `chat -q`, cron, scripts, one-shot CLI commands, or Dispatcher workers.
 
-一个由当前 Hermes chat 编排的多 Profile 软件开发 Skill：
+## Why use Kanban Code Orchestrator?
 
-```text
-Current TUI/Gateway chat (Orchestrator)
-                  │
-                  ▼
-        kanban-code-coder
-                  │
-                  ▼
-        kanban-code-tester
-                  │
-                  ▼
-       kanban-code-reviewer
-```
+AI coding agents can implement changes quickly, but reliable delivery also needs independent verification, explicit handoffs, controlled retries, and a clear completion condition. This skill provides those controls without creating a separate orchestrator profile or pretending that a completed task automatically means the code passed QA.
 
-本设计只创建三个 Worker Profile，不创建 `kanban-code-orchestrator` Profile，也不创建 Orchestrator Task。
+Key capabilities:
+
+- **Multi-agent coding workflow:** dedicated Coder, Tester, and Reviewer profiles have separate responsibilities and permissions.
+- **Hermes Kanban orchestration:** the active persistent chat creates tasks, owns the workflow, receives terminal events, and advances the state machine.
+- **Independent software testing:** every coder change goes through the Tester, including QA fixes and review fixes.
+- **Mandatory code review:** a workflow reaches `WORKFLOW_DONE` only after `REVIEW_APPROVE`.
+- **Structured agent handoffs:** decisions use the latest completed run's `metadata.result`, not task titles, summaries, or top-level board status.
+- **Controlled retry loops:** `QA_FAIL` and `REVIEW_REJECT` return work to the Coder with separate configurable limits.
+- **Event-driven execution:** task subscriptions replace polling and blocking `sleep` loops.
+- **Recoverable workflow state:** task bodies retain the workspace, acceptance criteria, owner identity, parent chain, and retry counters.
+- **Cross-platform skill package:** the skill metadata supports Linux, macOS, and Windows.
 
 ## How it works
 
-第一次调用时，Skill 会检查三个 Worker、SOUL、模型认证、Kanban toolset、Dispatcher 和订阅配置。发现缺项时才加载首次配置流程并询问用户选择。
+The current TUI or Gateway chat acts as the only Orchestrator. It creates tasks for three fixed Hermes worker profiles:
 
-以后调用时，若配置已就绪，Skill 会跳过配置，由当前 chat 直接承担 Orchestrator：
+```text
+Current TUI/Gateway chat (workflow owner and Orchestrator)
+                         │
+                         ▼
+               kanban-code-coder
+                         │ IMPLEMENTATION_COMPLETE
+                         ▼
+               kanban-code-tester
+                  │              │
+               QA_FAIL        QA_PASS
+                  │              │
+                  └──► Coder     ▼
+                        Fix  kanban-code-reviewer
+                                │             │
+                         REVIEW_REJECT  REVIEW_APPROVE
+                                │             │
+                                └──► Coder    ▼
+                                      Fix  WORKFLOW_DONE
+```
 
-1. 收集 Workspace、需求和 acceptance criteria；
-2. 创建 `kanban-code-coder` Task；
-3. 接收 terminal-event 通知并读取结构化结果；
-4. 按 Coder → Tester → Reviewer 状态机推进；
-5. 在 QA/Review 失败时创建对应 Fix Task；
-6. Review 通过后报告 `WORKFLOW_DONE`。
+The skill deliberately creates only these worker profiles:
 
-## Skill layout
+```text
+kanban-code-coder
+kanban-code-tester
+kanban-code-reviewer
+```
+
+It does **not** create a `kanban-code-orchestrator` profile or an Orchestrator task. The active chat directly owns orchestration, while workers are restricted to their assigned implementation, testing, or review task.
+
+## Workflow rules
+
+The workflow follows a strict state machine:
+
+| Current stage | Structured result | Next action |
+| --- | --- | --- |
+| Coder | `IMPLEMENTATION_COMPLETE` | Create a Tester task |
+| Tester | `QA_FAIL` | Create a Coder QA-fix task, then test again |
+| Tester | `QA_PASS` | Create a Reviewer task |
+| Reviewer | `REVIEW_REJECT` | Create a Coder review-fix task, then test and review again |
+| Reviewer | `REVIEW_APPROVE` | Report `WORKFLOW_DONE` |
+
+Important invariants:
+
+- Every worker task is created by the owner chat through `kanban_create`.
+- Every task explicitly receives the absolute project workspace and original acceptance criteria.
+- Workers can complete or block only their own current task; they cannot create the next stage.
+- Task status `done` is not a business approval signal. The Orchestrator reads the latest completed run's `metadata.result`.
+- Every Coder modification must return to the Tester.
+- A review rejection always follows Coder → Tester → Reviewer; it never skips QA.
+- Business retry counters are separate from worker infrastructure retry limits.
+
+See the [workflow protocol](./skills/kanban-code-orchestrator/references/workflow-protocol.md) for task contracts, result schemas, subscriptions, recovery, failure handling, and terminal states.
+
+## Requirements
+
+Before running a development workflow, you need:
+
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent) with Skills, Profiles, Kanban, and Gateway/Dispatcher support;
+- an interactive TUI session or a persistent Gateway-hosted chat;
+- a model/provider configuration and authentication for each worker profile;
+- the `coding` toolset enabled for the three workers;
+- the `kanban` toolset available to the current orchestrating chat;
+- `auto_decompose = false` and `auto_subscribe_on_create = true`;
+- exactly one Dispatcher owner for the relevant Kanban board.
+
+The first invocation checks these prerequisites and loads the setup guide only when configuration is missing.
+
+## Installation
+
+### Install from GitHub
+
+```bash
+hermes skills install lichenrobo/kanban-code-orchestrator/skills/kanban-code-orchestrator
+```
+
+Or install inside a Hermes chat:
+
+```text
+/skills install lichenrobo/kanban-code-orchestrator/skills/kanban-code-orchestrator
+```
+
+### Install as a Skill Tap
+
+```bash
+hermes skills tap add lichenrobo/kanban-code-orchestrator
+hermes skills install lichenrobo/kanban-code-orchestrator/kanban-code-orchestrator
+```
+
+### Install locally
+
+Copy the complete directory to:
+
+```text
+$HERMES_HOME/skills/kanban-code-orchestrator/
+```
+
+Run `hermes config path` first to confirm the active profile's real configuration root. Do not copy only `SKILL.md`; the skill also requires its first-run setup guide, workflow protocol, and worker SOUL templates.
+
+Verify the installation:
+
+```bash
+hermes skills list
+```
+
+The list should include `kanban-code-orchestrator`. If the current session does not detect a newly installed skill, use the live-reload method supported by your Hermes version or run `/reset`, then invoke the skill again from a TUI or Gateway chat.
+
+## Quick start
+
+From a persistent Hermes TUI or Gateway chat, invoke:
+
+```text
+/kanban-code-orchestrator
+```
+
+You can include a project request directly:
+
+```text
+/kanban-code-orchestrator Implement a login API in C:\projects\example. Acceptance criteria: ...
+```
+
+For best results, provide:
+
+1. the absolute project workspace;
+2. a complete implementation request;
+3. measurable acceptance criteria;
+4. optional Tester, Reviewer, and infrastructure retry limits.
+
+`/skills` manages installed skills. `/kanban-code-orchestrator` runs this workflow.
+
+## First-run configuration
+
+On first use, the skill performs read-only readiness checks before proposing changes. If configuration is incomplete, it guides you through:
+
+- reusing, updating, or explicitly rebuilding same-named worker profiles;
+- inheriting or separately configuring models and providers;
+- selecting local setup, environment variables, profile `.env`, or OAuth authentication;
+- applying default or custom retry limits;
+- selecting the single Dispatcher owner;
+- optionally running a minimal smoke test that may incur model API charges.
+
+API keys, OAuth tokens, and platform bot tokens should never be pasted into chat. Secrets stay in local setup, environment variables, or profile `.env` files; the skill reports only whether required values are configured.
+
+When cloning a profile, Hermes may also copy Gateway or platform settings. The setup flow explains this risk and requests authorization before clearing worker channel configuration that could otherwise reuse the same bot token.
+
+Read the complete [first-run setup guide](./skills/kanban-code-orchestrator/references/first-run-setup.md).
+
+## Notifications and workflow continuation
+
+Supported delivery modes:
+
+```text
+delivery_mode = notify
+delivery_mode = notify+wake
+```
+
+`notify` is valid and provides passive terminal-event delivery, but it may not automatically trigger another agent reasoning turn. When needed, continue from the same owner session with:
+
+```text
+/kanban-code-orchestrator continue <workflow_id>
+```
+
+For this reason, the project describes the workflow as event-driven and persistent, but does not claim that `notify` mode is fully unattended.
+
+## Project structure
 
 ```text
 skills/kanban-code-orchestrator/
@@ -48,143 +210,45 @@ skills/kanban-code-orchestrator/
         └── kanban-code-tester.md
 ```
 
-- [`SKILL.md`](./skills/kanban-code-orchestrator/SKILL.md)：运行入口、session 前提和首次配置检测。
-- [`first-run-setup.md`](./skills/kanban-code-orchestrator/references/first-run-setup.md)：仅在配置缺失时加载。
-- [`workflow-protocol.md`](./skills/kanban-code-orchestrator/references/workflow-protocol.md)：状态机、Task、结果、订阅和恢复协议。
-- [`templates/souls/`](./skills/kanban-code-orchestrator/templates/souls/)：三个 Worker 的 SOUL 模板。
+- [`SKILL.md`](./skills/kanban-code-orchestrator/SKILL.md) defines session validation, readiness detection, orchestration, and stop conditions.
+- [`workflow-protocol.md`](./skills/kanban-code-orchestrator/references/workflow-protocol.md) defines the state machine, task contracts, structured results, retries, subscriptions, and recovery.
+- [`first-run-setup.md`](./skills/kanban-code-orchestrator/references/first-run-setup.md) is loaded only when setup or repair is required.
+- [`templates/souls/`](./skills/kanban-code-orchestrator/templates/souls/) contains the Coder, Tester, and Reviewer role and permission templates.
 
-## Install
+## Use cases
 
-从 GitHub 安装：
+Kanban Code Orchestrator is designed for teams and developers who want:
 
-```bash
-hermes skills install lichenrobo/kanban-code-orchestrator/skills/kanban-code-orchestrator
-```
+- a repeatable AI-assisted software development lifecycle in Hermes Agent;
+- separation between code generation, software testing, and code review agents;
+- explicit QA and review gates for autonomous or semi-autonomous coding;
+- structured multi-agent handoffs instead of free-form status messages;
+- retry-limited bug-fix and review-fix loops;
+- resumable Kanban task history for long-running coding workflows.
 
-或在 Hermes chat 中安装：
+## Security and operational safety
 
-```text
-/skills install lichenrobo/kanban-code-orchestrator/skills/kanban-code-orchestrator
-```
+- Never commit real `.env` files, API keys, tokens, profile sessions, memories, or Kanban databases.
+- Existing profiles are not deleted automatically; destructive reconfiguration requires explicit confirmation and should be backed up.
+- Smoke tests can consume paid model API credits and require user approval.
+- The skill does not modify the current Orchestrator profile's `SOUL.md`.
+- Session disconnects, Gateway restarts, notification failures, and worker infrastructure failures do not automatically transfer workflow ownership.
 
-作为 Skill Tap：
+## Documentation
 
-```bash
-hermes skills tap add lichenrobo/kanban-code-orchestrator
-hermes skills install lichenrobo/kanban-code-orchestrator/kanban-code-orchestrator
-```
+- [Skill entry point](./skills/kanban-code-orchestrator/SKILL.md)
+- [Hermes Kanban workflow protocol](./skills/kanban-code-orchestrator/references/workflow-protocol.md)
+- [First-run worker profile setup](./skills/kanban-code-orchestrator/references/first-run-setup.md)
+- [Coder SOUL template](./skills/kanban-code-orchestrator/templates/souls/kanban-code-coder.md)
+- [Tester SOUL template](./skills/kanban-code-orchestrator/templates/souls/kanban-code-tester.md)
+- [Reviewer SOUL template](./skills/kanban-code-orchestrator/templates/souls/kanban-code-reviewer.md)
 
-本地安装时复制完整目录：
-
-```text
-$HERMES_HOME/skills/kanban-code-orchestrator/
-```
-
-先运行 `hermes config path` 确认当前 Profile 的真实配置根目录。不能只复制 `SKILL.md`，否则首次配置、协议和 SOUL 模板不可用。
-
-## Invoke
-
-在持续运行的 TUI/Gateway chat 中输入：
-
-```text
-/kanban-code-orchestrator
-```
-
-也可以直接附带需求：
-
-```text
-/kanban-code-orchestrator 在 C:\projects\example 中实现登录 API，验收条件是……
-```
-
-`/skills` 是 Skill 管理命令；本 Skill 的调用命令是 `/kanban-code-orchestrator`。
-
-## First use
-
-首次配置只创建：
-
-```text
-kanban-code-coder
-kanban-code-tester
-kanban-code-reviewer
-```
-
-Skill 会询问：
-
-- 已有同名 Profile 如何处理；
-- Worker 继承当前/指定 Profile 的模型与 API 配置，还是手动配置；
-- 三个 Worker 共用模型还是分别配置；
-- API 认证方式；
-- 业务重试与 Worker 基础设施重试上限；
-- 唯一 Dispatcher owner；
-- 是否允许执行可能产生模型费用的 smoke test。
-
-API Key、OAuth token 和平台 bot token 不应粘贴进聊天。Skill 会让用户在本地 setup、环境变量或 Profile `.env` 中完成秘密配置，只检查“已设置/缺失”。
-
-三个 Worker 不需要 Gateway channel。克隆 Profile 时会先说明风险，并在获得授权后清除 Worker 的 Gateway/platform 启用配置，避免复制同一 bot token 导致冲突。
-
-## Session ownership
-
-当前 chat session 在 workflow 内同时是 initiator、owner 和 Orchestrator。它直接调用 `kanban_create`，不能通过 `hermes kanban create` 或其他 CLI fallback 创建 Worker Task。
-
-每张 Task 携带当前 workflow 的 owner、Workspace、acceptance criteria 和重试计数。当前 session 不直接修改项目代码；Coder、Tester、Reviewer 也不能创建下一阶段或接管编排。
-
-session 断线或 Gateway 重启不会自动转移 ownership。只有用户可以授权新的 TUI/Gateway session 接管；接管前必须读取完整 Task/run/parent 链并确认最后合法阶段。
-
-## Notification mode
-
-本 Skill 接受：
-
-```text
-delivery_mode = notify
-delivery_mode = notify+wake
-```
-
-不要求 `notify+wake`。`notify` 足以让当前 chat 收到被动终态通知，但不保证 Agent 自动获得新推理轮次；用户可能需要在同一 session 中输入：
-
-```text
-/kanban-code-orchestrator continue <workflow_id>
-```
-
-因此，`notify` 模式可以监控工作流，但不应被描述为完全无人值守自动推进。
-
-## Fixed workflow rules
-
-- 当前 chat 是唯一 Orchestrator；没有 Orchestrator Profile/Task。
-- Worker Profile 固定为 `kanban-code-coder`、`kanban-code-tester`、`kanban-code-reviewer`。
-- 每张 Worker/Fix Task 只能由当前 owner chat 直接调用 `kanban_create` 创建。
-- 每张 Task 显式使用当前 workflow 的绝对 Workspace；不修改 Worker 永久 `terminal.cwd`。
-- Worker 只能 complete/block 自己当前的 Task。
-- Task `done` 不等于业务通过，只读取最新 completed run 的 `metadata.result`。
-- `QA_FAIL` 必须返回 Coder。
-- 所有 Coder 修改后必须重新 Tester。
-- `REVIEW_REJECT` 后固定执行 Coder → Tester → Reviewer。
-- 只有 `REVIEW_APPROVE` 才进入 `WORKFLOW_DONE`。
-
-完整字段和状态转换见 [内部工作流协议](./skills/kanban-code-orchestrator/references/workflow-protocol.md)。
-
-## Verify installation
-
-```bash
-hermes skills list
-```
-
-列表中应出现：
-
-```text
-kanban-code-orchestrator
-```
-
-如果当前 session 尚未看到新安装的 Skill，按本机支持方式即时加载，或执行 `/reset` 后重试。重置后必须仍从 TUI/Gateway chat 调用。
-
-## Security
-
-- 不提交真实 `.env`、API Key、Token、Profile sessions、memories 或 Kanban 数据库。
-- 不自动删除现有 Profile；重建前必须备份并再次确认。
-- smoke test 可能产生模型 API 费用，执行前必须征得用户同意。
-- Skill 不修改当前 Orchestrator Profile 的 `SOUL.md`。
-
-## Official references
+Official Hermes references:
 
 - [Hermes Skills System](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/skills.md)
 - [Hermes Profiles](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/profiles.md)
 - [Hermes Kanban](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/kanban.md)
+
+## License
+
+Released under the [MIT License](./LICENSE).
