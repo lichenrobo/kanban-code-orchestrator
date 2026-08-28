@@ -35,7 +35,7 @@ hermes skills list
 集中询问尚未确定的选项：
 
 1. 同名 Worker 已存在时，复用并补齐、备份后更新，还是明确确认后重建；默认不覆盖、不删除。
-2. 新 Worker 从当前/指定 Profile 继承模型与 API 配置，还是创建空白 Profile 后手动配置。
+2. 新 Worker 创建空白 Profile 后手动配置(推荐创建空白profile)还是从当前/指定 Profile 继承模型与 API 配置（说明不推荐原因是极易导致Gateway冲突，用户如果不清楚Gateway配置情况则不推荐此方法）。
 3. 三个 Worker 共用模型，还是分别选择 provider/model。
 4. 认证使用本地 setup、已有环境变量、Profile `.env` 还是 OAuth。
 5. 是否采用默认 `tester_retry_limit=5`、`reviewer_retry_limit=3`、Worker `max_retries=3`。
